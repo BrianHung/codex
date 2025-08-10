@@ -242,13 +242,20 @@ impl ChatComposer {
             } => {
                 if let Some(cmd) = popup.selected_command() {
                     let first_line = self.textarea.text().lines().next().unwrap_or("");
-
-                    let starts_with_cmd = first_line
-                        .trim_start()
-                        .starts_with(&format!("/{}", cmd.command()));
-
-                    if !starts_with_cmd {
-                        self.textarea.set_text(&format!("/{} ", cmd.command()));
+                    // Special-case insertion hints for sub-variants of /diff.
+                    let insert = match cmd {
+                        crate::slash_command::SlashCommand::DiffStaged => {
+                            "/diff staged ".to_string()
+                        }
+                        crate::slash_command::SlashCommand::DiffUnstaged => {
+                            "/diff unstaged ".to_string()
+                        }
+                        crate::slash_command::SlashCommand::DiffMain => "/diff main ".to_string(),
+                        _ => format!("/{} ", cmd.command()),
+                    };
+                    let starts_with = first_line.trim_start().starts_with(insert.trim_end());
+                    if !starts_with {
+                        self.textarea.set_text(&insert);
                     }
                 }
                 (InputResult::None, true)
@@ -259,8 +266,69 @@ impl ChatComposer {
                 ..
             } => {
                 if let Some(cmd) = popup.selected_command() {
-                    // Send command to the app layer.
-                    self.app_event_tx.send(AppEvent::DispatchCommand(*cmd));
+                    // If the user typed arguments after the command, handle simple sub-variants.
+                    let first_line = self.textarea.text().lines().next().unwrap_or("");
+                    let mut dispatched = false;
+                    if matches!(cmd, crate::slash_command::SlashCommand::Diff) {
+                        if let Some(stripped) = first_line.trim_start().strip_prefix("/") {
+                            let mut parts = stripped.split_whitespace();
+                            if let Some("diff") = parts.next() {
+                                if let Some(arg) = parts.next() {
+                                    match arg {
+                                        "staged" => {
+                                            self.app_event_tx.send(AppEvent::DispatchCommand(
+                                                crate::slash_command::SlashCommand::DiffStaged,
+                                            ));
+                                            dispatched = true;
+                                        }
+                                        "unstaged" => {
+                                            self.app_event_tx.send(AppEvent::DispatchCommand(
+                                                crate::slash_command::SlashCommand::DiffUnstaged,
+                                            ));
+                                            dispatched = true;
+                                        }
+                                        "main" => {
+                                            self.app_event_tx.send(AppEvent::DispatchCommand(
+                                                crate::slash_command::SlashCommand::DiffMain,
+                                            ));
+                                            dispatched = true;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !dispatched {
+                        // Parse generic "/diff <ref>" and "/diff range <A..B>" forms.
+                        if matches!(cmd, crate::slash_command::SlashCommand::Diff) {
+                            if let Some(stripped) = first_line.trim_start().strip_prefix('/') {
+                                let mut parts = stripped.split_whitespace();
+                                if let Some("diff") = parts.next() {
+                                    if let Some(arg1) = parts.next() {
+                                        if arg1 == "range" {
+                                            if let Some(revspec) = parts.next() {
+                                                self.app_event_tx.send(AppEvent::RunDiffForRange(
+                                                    revspec.to_string(),
+                                                ));
+                                                dispatched = true;
+                                            }
+                                        } else {
+                                            // Treat first token as a ref name.
+                                            self.app_event_tx.send(AppEvent::RunDiffAgainstRef(
+                                                arg1.to_string(),
+                                            ));
+                                            dispatched = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !dispatched {
+                            // Send command to the app layer.
+                            self.app_event_tx.send(AppEvent::DispatchCommand(*cmd));
+                        }
+                    }
 
                     // Clear textarea so no residual text remains.
                     self.textarea.set_text("");

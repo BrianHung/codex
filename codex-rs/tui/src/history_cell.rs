@@ -227,6 +227,17 @@ impl HistoryCell {
                 Line::from(format!(" /init - {}", SlashCommand::Init.description()).dim()),
                 Line::from(format!(" /status - {}", SlashCommand::Status.description()).dim()),
                 Line::from(format!(" /diff - {}", SlashCommand::Diff.description()).dim()),
+                Line::from(
+                    format!(
+                        " /diff unstaged - {}",
+                        SlashCommand::DiffUnstaged.description()
+                    )
+                    .dim(),
+                ),
+                Line::from(
+                    format!(" /diff staged - {}", SlashCommand::DiffStaged.description()).dim(),
+                ),
+                Line::from(format!(" /diff main - {}", SlashCommand::DiffMain.description()).dim()),
                 Line::from(format!(" /prompts - {}", SlashCommand::Prompts.description()).dim()),
                 Line::from("".dim()),
             ];
@@ -489,8 +500,16 @@ impl HistoryCell {
     }
 
     pub(crate) fn new_diff_output(message: String) -> Self {
+        Self::new_diff_output_with_label("/diff", message)
+    }
+
+    pub(crate) fn new_diff_output_with_label(label: &str, message: String) -> Self {
         let mut lines: Vec<Line<'static>> = Vec::new();
-        lines.push(Line::from("/diff".magenta()));
+        let label_line = Line::from(Span::styled(
+            label.to_string(),
+            Style::default().fg(Color::Magenta),
+        ));
+        lines.push(label_line);
 
         if message.trim().is_empty() {
             lines.push(Line::from("No changes detected.".italic()));

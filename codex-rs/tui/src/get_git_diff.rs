@@ -10,6 +10,9 @@ use std::path::Path;
 use std::process::Command;
 use std::process::Stdio;
 
+const MAX_DIFF_BYTES: usize = 1_000_000; // ~1MB
+const MAX_DIFF_LINES: usize = 2000;
+
 /// Return value of [`get_git_diff`].
 ///
 /// * `bool` – Whether the current working directory is inside a Git repo.
@@ -20,8 +23,8 @@ pub(crate) fn get_git_diff() -> io::Result<(bool, String)> {
         return Ok((false, String::new()));
     }
 
-    // 1. Diff for tracked files.
-    let tracked_diff = run_git_capture_diff(&["diff", "--color"])?;
+    // 1. Diff for tracked files (enable rename detection).
+    let tracked_diff = run_git_capture_diff(&["diff", "--color", "-M"])?;
 
     // 2. Determine untracked files.
     let untracked_output = run_git_capture_stdout(&["ls-files", "--others", "--exclude-standard"])?;
@@ -56,7 +59,152 @@ pub(crate) fn get_git_diff() -> io::Result<(bool, String)> {
         }
     }
 
-    Ok((true, format!("{tracked_diff}{untracked_diff}")))
+    let combined = format!("{tracked_diff}{untracked_diff}");
+    Ok((true, truncate_diff(combined)))
+}
+
+/// Return the diff of unstaged changes only (working tree vs index).
+pub(crate) fn get_git_diff_unstaged() -> io::Result<(bool, String)> {
+    if !inside_git_repo()? {
+        return Ok((false, String::new()));
+    }
+    // Unstaged changes are shown with: git diff (without --staged). Enable rename detection.
+    let diff = run_git_capture_diff(&["diff", "--color", "-M"])?;
+    Ok((true, truncate_diff(diff)))
+}
+
+/// Return the diff of staged changes (index vs HEAD).
+pub(crate) fn get_git_diff_staged() -> io::Result<(bool, String)> {
+    if !inside_git_repo()? {
+        return Ok((false, String::new()));
+    }
+    let diff = run_git_capture_diff(&["diff", "--color", "--staged", "-M"])?;
+    Ok((true, truncate_diff(diff)))
+}
+
+/// Return the diff of the current branch against the repository's default
+/// branch (prefers origin/main, then origin/master). Uses the merge-base via
+/// the triple-dot syntax to show changes since branching.
+pub(crate) fn get_git_diff_against_main() -> io::Result<(bool, String)> {
+    if !inside_git_repo()? {
+        return Ok((false, String::new()));
+    }
+
+    if let Some(base_ref) = detect_default_main_branch_ref()? {
+        return get_git_diff_against_ref(&base_ref, true);
+    }
+
+    // Fallbacks using the same generic helper to avoid duplication.
+    for cand in ["origin/main", "origin/master", "main", "master"] {
+        if rev_exists(cand)? {
+            return get_git_diff_against_ref(cand, true);
+        }
+    }
+    Ok((true, String::new()))
+}
+
+/// Return the diff of the current branch against an arbitrary ref/branch.
+/// When `use_merge_base` is true, uses triple-dot (`{ref}...HEAD`).
+pub(crate) fn get_git_diff_against_ref(
+    reference: &str,
+    use_merge_base: bool,
+) -> io::Result<(bool, String)> {
+    if !inside_git_repo()? {
+        return Ok((false, String::new()));
+    }
+    if !rev_exists(reference)? {
+        return Ok((true, format!("reference '{reference}' not found")));
+    }
+    let spec = if use_merge_base {
+        format!("{reference}...HEAD")
+    } else {
+        format!("{reference}..HEAD")
+    };
+    let diff = run_git_capture_diff(&["diff", "--color", "-M", &spec])?;
+    Ok((true, truncate_diff(diff)))
+}
+
+/// Return the diff for an explicit git range spec (e.g. "A..B" or "A...B").
+pub(crate) fn get_git_diff_for_range(revspec: &str) -> io::Result<(bool, String)> {
+    if !inside_git_repo()? {
+        return Ok((false, String::new()));
+    }
+    // Best-effort: let git validate the revspec semantics.
+    let diff = run_git_capture_diff(&["diff", "--color", "-M", revspec])?;
+    Ok((true, truncate_diff(diff)))
+}
+
+fn truncate_diff(s: String) -> String {
+    // Fast path: within byte and line limits
+    if s.len() <= MAX_DIFF_BYTES {
+        let line_count = s.as_bytes().iter().filter(|&&b| b == b'\n').count();
+        if line_count <= MAX_DIFF_LINES {
+            return s;
+        }
+    }
+    // Enforce limits by lines first, then bytes.
+    let mut truncated = String::new();
+    let mut lines = 0usize;
+    let mut bytes = 0usize;
+    for line in s.lines() {
+        let line_with_nl = format!("{line}\n");
+        let next_bytes = bytes + line_with_nl.len();
+        if lines + 1 > MAX_DIFF_LINES || next_bytes > MAX_DIFF_BYTES {
+            break;
+        }
+        truncated.push_str(&line_with_nl);
+        lines += 1;
+        bytes = next_bytes;
+    }
+    let total_lines = s.as_bytes().iter().filter(|&&b| b == b'\n').count();
+    let remaining_lines = total_lines.saturating_sub(lines);
+    if remaining_lines > 0 {
+        truncated.push_str(&format!("... +{remaining_lines} lines truncated\n"));
+    }
+    truncated
+}
+
+/// Try to detect the repository's default main branch ref.
+/// Returns values like "origin/main" when possible.
+pub(crate) fn detect_default_main_branch_ref() -> io::Result<Option<String>> {
+    // First, try to read origin/HEAD symbolic ref, which usually points to origin/main.
+    if let Ok(output) = Command::new("git")
+        .args([
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+    {
+        if output.status.success() {
+            let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !raw.is_empty() {
+                // Typically "origin/main"; return as-is.
+                return Ok(Some(raw));
+            }
+        }
+    }
+
+    // Otherwise, prefer remote tracking branches, then local.
+    for cand in ["origin/main", "origin/master", "main", "master"] {
+        if rev_exists(cand)? {
+            return Ok(Some(cand.to_string()));
+        }
+    }
+    Ok(None)
+}
+
+/// Check whether a revspec or ref exists (resolves).
+fn rev_exists(rev: &str) -> io::Result<bool> {
+    let status = Command::new("git")
+        .args(["rev-parse", "--verify", rev])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    Ok(status.success())
 }
 
 /// Helper that executes `git` with the given `args` and returns `stdout` as a

@@ -3,6 +3,11 @@ use crate::app_event_sender::AppEventSender;
 use crate::chatwidget::ChatWidget;
 use crate::file_search::FileSearchManager;
 use crate::get_git_diff::get_git_diff;
+use crate::get_git_diff::get_git_diff_against_main;
+use crate::get_git_diff::get_git_diff_against_ref;
+use crate::get_git_diff::get_git_diff_for_range;
+use crate::get_git_diff::get_git_diff_staged;
+use crate::get_git_diff::get_git_diff_unstaged;
 use crate::onboarding::onboarding_screen::KeyboardHandler;
 use crate::onboarding::onboarding_screen::OnboardingScreen;
 use crate::onboarding::onboarding_screen::OnboardingScreenArgs;
@@ -299,6 +304,51 @@ impl App<'_> {
                 AppEvent::CodexEvent(event) => {
                     self.dispatch_codex_event(event);
                 }
+                AppEvent::RunDiffAgainstRef(reference) => {
+                    let (is_git_repo, diff_text) = match get_git_diff_against_ref(&reference, true)
+                    {
+                        Ok(v) => v,
+                        Err(e) => {
+                            let msg = format!("Failed to compute diff against {reference}: {e}");
+                            if let AppState::Chat { widget } = &mut self.app_state {
+                                let label = format!("/diff base {reference}");
+                                widget.add_diff_output_with_label(&label, msg);
+                            }
+                            continue;
+                        }
+                    };
+                    if let AppState::Chat { widget } = &mut self.app_state {
+                        let label = format!("/diff base {reference}");
+                        let text = if is_git_repo {
+                            diff_text
+                        } else {
+                            format!("`{label}` — _not inside a git repository_")
+                        };
+                        widget.add_diff_output_with_label(&label, text);
+                    }
+                }
+                AppEvent::RunDiffForRange(revspec) => {
+                    let (is_git_repo, diff_text) = match get_git_diff_for_range(&revspec) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            let msg = format!("Failed to compute diff for {revspec}: {e}");
+                            if let AppState::Chat { widget } = &mut self.app_state {
+                                let label = format!("/diff range {revspec}");
+                                widget.add_diff_output_with_label(&label, msg);
+                            }
+                            continue;
+                        }
+                    };
+                    if let AppState::Chat { widget } = &mut self.app_state {
+                        let label = format!("/diff range {revspec}");
+                        let text = if is_git_repo {
+                            diff_text
+                        } else {
+                            format!("`{label}` — _not inside a git repository_")
+                        };
+                        widget.add_diff_output_with_label(&label, text);
+                    }
+                }
                 AppEvent::ExitRequest => {
                     break;
                 }
@@ -358,12 +408,83 @@ impl App<'_> {
                         };
 
                         if let AppState::Chat { widget } = &mut self.app_state {
+                            let label = "/diff working";
                             let text = if is_git_repo {
                                 diff_text
                             } else {
-                                "`/diff` — _not inside a git repository_".to_string()
+                                format!("`{label}` — _not inside a git repository_")
                             };
-                            widget.add_diff_output(text);
+                            widget.add_diff_output_with_label(label, text);
+                        }
+                    }
+                    SlashCommand::DiffUnstaged => {
+                        let (is_git_repo, diff_text) = match get_git_diff_unstaged() {
+                            Ok(v) => v,
+                            Err(e) => {
+                                let msg = format!("Failed to compute unstaged diff: {e}");
+                                if let AppState::Chat { widget } = &mut self.app_state {
+                                    widget.add_diff_output(msg);
+                                }
+                                continue;
+                            }
+                        };
+                        if let AppState::Chat { widget } = &mut self.app_state {
+                            let label = "/diff unstaged";
+                            let text = if is_git_repo {
+                                diff_text
+                            } else {
+                                format!("`{label}` — _not inside a git repository_")
+                            };
+                            widget.add_diff_output_with_label(label, text);
+                        }
+                    }
+                    SlashCommand::DiffStaged => {
+                        let (is_git_repo, diff_text) = match get_git_diff_staged() {
+                            Ok(v) => v,
+                            Err(e) => {
+                                let msg = format!("Failed to compute staged diff: {e}");
+                                if let AppState::Chat { widget } = &mut self.app_state {
+                                    widget.add_diff_output(msg);
+                                }
+                                continue;
+                            }
+                        };
+
+                        if let AppState::Chat { widget } = &mut self.app_state {
+                            let label = "/diff staged";
+                            let text = if is_git_repo {
+                                diff_text
+                            } else {
+                                format!("`{label}` — _not inside a git repository_")
+                            };
+                            widget.add_diff_output_with_label(label, text);
+                        }
+                    }
+                    SlashCommand::DiffMain => {
+                        let (is_git_repo, diff_text) = match get_git_diff_against_main() {
+                            Ok(v) => v,
+                            Err(e) => {
+                                let msg = format!("Failed to compute diff against main: {e}");
+                                if let AppState::Chat { widget } = &mut self.app_state {
+                                    widget.add_diff_output(msg);
+                                }
+                                continue;
+                            }
+                        };
+
+                        if let AppState::Chat { widget } = &mut self.app_state {
+                            // Show which base we resolved for main.
+                            let resolved = crate::get_git_diff::detect_default_main_branch_ref()
+                                .ok()
+                                .flatten()
+                                .unwrap_or_else(|| "main".to_string());
+                            let label = format!("/diff main (base: {resolved})");
+                            let text = if is_git_repo {
+                                diff_text
+                            } else {
+                                format!("`{label}` — _not inside a git repository_")
+                            };
+                            widget.add_diff_output_with_label(&label, text);
                         }
                     }
                     SlashCommand::Status => {

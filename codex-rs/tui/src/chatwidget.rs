@@ -555,6 +555,10 @@ impl ChatWidget<'_> {
         self.add_to_history(HistoryCell::new_diff_output(diff_output.clone()));
     }
 
+    pub(crate) fn add_diff_output_with_label(&mut self, label: &str, diff_output: String) {
+        self.add_to_history(HistoryCell::new_diff_output_with_label(label, diff_output));
+    }
+
     pub(crate) fn add_status_output(&mut self) {
         self.add_to_history(HistoryCell::new_status_output(
             &self.config,

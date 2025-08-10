@@ -76,6 +76,37 @@ impl CommandPopup {
                 if let Some((indices, score)) = fuzzy_match(cmd.command(), filter) {
                     out.push((cmd, Some(indices), score));
                 }
+                // Also allow matching common sub-variants for /diff. Use references to
+                // the existing variants stored in `all_commands` to avoid temporary refs.
+                if cmd.command() == "diff" {
+                    if let Some((indices, score)) = fuzzy_match("diff staged", filter) {
+                        if let Some((_, staged_cmd)) = self
+                            .all_commands
+                            .iter()
+                            .find(|(_, c)| matches!(c, SlashCommand::DiffStaged))
+                        {
+                            out.push((staged_cmd, Some(indices), score));
+                        }
+                    }
+                    if let Some((indices, score)) = fuzzy_match("diff unstaged", filter) {
+                        if let Some((_, unstaged_cmd)) = self
+                            .all_commands
+                            .iter()
+                            .find(|(_, c)| matches!(c, SlashCommand::DiffUnstaged))
+                        {
+                            out.push((unstaged_cmd, Some(indices), score));
+                        }
+                    }
+                    if let Some((indices, score)) = fuzzy_match("diff main", filter) {
+                        if let Some((_, main_cmd)) = self
+                            .all_commands
+                            .iter()
+                            .find(|(_, c)| matches!(c, SlashCommand::DiffMain))
+                        {
+                            out.push((main_cmd, Some(indices), score));
+                        }
+                    }
+                }
             }
         }
         out.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.command().cmp(b.0.command())));
@@ -121,7 +152,12 @@ impl WidgetRef for CommandPopup {
             matches
                 .into_iter()
                 .map(|(cmd, indices, _)| GenericDisplayRow {
-                    name: format!("/{}", cmd.command()),
+                    name: match cmd {
+                        SlashCommand::DiffStaged => "/diff staged".to_string(),
+                        SlashCommand::DiffUnstaged => "/diff unstaged".to_string(),
+                        SlashCommand::DiffMain => "/diff main".to_string(),
+                        _ => format!("/{}", cmd.command()),
+                    },
                     match_indices: indices.map(|v| v.into_iter().map(|i| i + 1).collect()),
                     is_current: false,
                     description: Some(cmd.description().to_string()),

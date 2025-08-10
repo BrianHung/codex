@@ -35,6 +35,12 @@ pub(crate) enum AppEvent {
     /// layer so it can be handled centrally.
     DispatchCommand(SlashCommand),
 
+    /// Kick off a diff against a specific ref using merge-base (triple-dot).
+    RunDiffAgainstRef(String),
+
+    /// Kick off a diff for an explicit git revspec (e.g. "A..B" or "A...B").
+    RunDiffForRange(String),
+
     /// Kick off an asynchronous file search for the given query (text after
     /// the `@`). Previous searches may be cancelled by the app layer so there
     /// is at most one in-flight search.
